@@ -24,6 +24,8 @@ from sklearn.metrics import accuracy_score, f1_score, roc_auc_score
 from tqdm.auto import tqdm
 from transformers import AutoModelForSeq2SeqLM, AutoModelForSequenceClassification, AutoTokenizer
 
+from nli_detector import best_threshold
+
 SPLITS = ("val", "test_qa", "test_dialogue", "test_summarization")
 REQUIRED_COLUMNS = {"id", "pair_id", "task", "source", "query", "response", "label"}
 
@@ -42,6 +44,8 @@ def parse_args():
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--device", choices=("auto", "cpu", "cuda", "mps"), default="auto")
     parser.add_argument("--batch-size", type=int, default=8, help="NLI inference batch size")
+    parser.add_argument("--eval-only", action="store_true",
+                        help="skip generation and NLI; re-threshold the scores already saved in preds_<split>.csv")
     return parser.parse_args()
 
 
@@ -232,21 +236,17 @@ def score_frame(frame, split, samples, scorer, output_dir):
 
 
 def choose_threshold(y_true, scores):
-    # Pick the threshold that maximizes validation F1; never use test labels here.
-    unique_scores = np.unique(scores)
-    thresholds = np.unique(np.r_[0.0, (unique_scores[:-1] + unique_scores[1:]) / 2.0, 1.0])
-    best_t, best_f1 = 0.5, -1.0
-    for threshold in thresholds:
-        f1 = f1_score(y_true, (scores >= threshold).astype(int), zero_division=0)
-        if f1 > best_f1 or (np.isclose(f1, best_f1) and abs(threshold - 0.5) < abs(best_t - 0.5)):
-            best_t, best_f1 = float(threshold), float(f1)
-    return best_t
+    # Same rule as the other three detectors: the val threshold with the highest
+    # accuracy (shared best_threshold from nli_detector.py). Never uses test labels.
+    # (Earlier versions maximised val F1, which on these weak, 50/50 scores pushed the
+    # threshold down until ~90% of rows were flagged, making accuracy not comparable.)
+    return best_threshold(np.asarray(y_true), np.asarray(scores, dtype=float))
 
 
 def evaluate(scored, threshold):
     labels = scored["label"].to_numpy(dtype=int)
     scores = scored["score"].to_numpy(dtype=float)
-    preds = (scores >= threshold).astype(int)
+    preds = (scores > threshold).astype(int)
     return preds, {
         "accuracy": float(accuracy_score(labels, preds)),
         "f1": float(f1_score(labels, preds, zero_division=0)),
@@ -266,28 +266,41 @@ def main():
     output_dir.mkdir(parents=True, exist_ok=True)
     frames = {name: load_split(name, data_dir) for name in SPLITS}
     validate_splits(frames)
-    device = get_device(args.device)
-    print(f"Device: {device} | generator: {args.generator} | NLI: {args.nli_model}")
-    print("No training is performed. All pairs and all rows will be evaluated.")
-    sampler = Sampler(args.generator, device, args.max_input_tokens)
-    scorer = NLIScorer(args.nli_model, device, args.batch_size)
     scored = {}
-    for name in SPLITS:
-        cache_path = output_dir / f"{name}_generations.jsonl"
-        samples = generate_samples(frames[name], name, sampler, args, cache_path)
-        scored[name] = score_frame(frames[name], name, samples, scorer, output_dir)
+    if args.eval_only:
+        # Reuse the per-row scores of an earlier full run; only the threshold and metrics change.
+        for name in SPLITS:
+            saved = pd.read_csv(output_dir / f"preds_{name}.csv")[["id", "score"]]
+            scored[name] = frames[name][["id", "label"]].merge(saved, on="id", validate="one_to_one")
+            if len(scored[name]) != len(frames[name]):
+                raise ValueError(f"preds_{name}.csv does not cover every row of {name}")
+    else:
+        device = get_device(args.device)
+        print(f"Device: {device} | generator: {args.generator} | NLI: {args.nli_model}")
+        print("No training is performed. All pairs and all rows will be evaluated.")
+        sampler = Sampler(args.generator, device, args.max_input_tokens)
+        scorer = NLIScorer(args.nli_model, device, args.batch_size)
+        for name in SPLITS:
+            cache_path = output_dir / f"{name}_generations.jsonl"
+            samples = generate_samples(frames[name], name, sampler, args, cache_path)
+            scored[name] = score_frame(frames[name], name, samples, scorer, output_dir)
     threshold = choose_threshold(scored["val"]["label"].to_numpy(), scored["val"]["score"].to_numpy())
     print(f"Validation-selected threshold: {threshold:.6f}")
     metrics = {}
     for name in SPLITS:
         preds, results = evaluate(scored[name], threshold)
-        prediction_file = output_dir / f"{name}_predictions.csv"
-        pd.DataFrame({"id": scored[name]["id"], "score": scored[name]["score"], "pred": preds}).to_csv(prediction_file, index=False)
+        # Same file names and columns as the other detectors (results/<method>/preds_<split>.csv).
+        pd.DataFrame({"id": scored[name]["id"], "score": scored[name]["score"], "pred": preds}).to_csv(
+            output_dir / f"preds_{name}.csv", index=False)
         metrics[name] = results
         print(f"{name:20s} accuracy={results['accuracy']:.4f} F1={results['f1']:.4f} AUROC={results['auroc']:.4f}")
-    with (output_dir / "metrics.json").open("w", encoding="utf-8") as handle:
-        json.dump({"threshold": threshold, "generator": args.generator, "nli_model": args.nli_model,
-                   "num_samples": args.num_samples, "metrics": metrics}, handle, indent=2)
+    pd.DataFrame([{"method": "SelfCheckGPT-style (flan-t5-base + bart-large-mnli)", "split": name, **metrics[name]}
+                  for name in SPLITS]).to_csv(output_dir / "metrics.csv", index=False)
+    with (output_dir / "config.json").open("w", encoding="utf-8") as handle:
+        json.dump({"threshold": threshold, "threshold_rule": "max val accuracy (shared best_threshold)",
+                   "generator": args.generator, "nli_model": args.nli_model,
+                   "num_samples": args.num_samples, "temperature": args.temperature, "top_p": args.top_p,
+                   "max_new_tokens": args.max_new_tokens, "seed": args.seed, "metrics": metrics}, handle, indent=2)
     print(f"Results saved to: {output_dir.resolve()}")
 
 

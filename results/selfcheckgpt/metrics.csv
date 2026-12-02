@@ -1,5 +1,5 @@
-split,accuracy,f1,auroc
-val,0.5730,0.6919,0.5902
-test_qa,0.5445,0.6752,0.5645
-test_dialogue,0.5490,0.6859,0.6205
-test_summarization,0.5125,0.6683,0.6208
+method,split,accuracy,f1,auroc
+SelfCheckGPT-style (flan-t5-base + bart-large-mnli),val,0.59,0.6580483736447039,0.5901860000000001
+SelfCheckGPT-style (flan-t5-base + bart-large-mnli),test_qa,0.565,0.6375,0.5644710000000001
+SelfCheckGPT-style (flan-t5-base + bart-large-mnli),test_dialogue,0.587,0.5974658869395711,0.620453
+SelfCheckGPT-style (flan-t5-base + bart-large-mnli),test_summarization,0.5845,0.5596184419713831,0.620784

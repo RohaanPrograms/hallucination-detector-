@@ -1,0 +1,33 @@
+{
+  "threshold": 0.8165273547172547,
+  "threshold_rule": "max val accuracy (shared best_threshold)",
+  "generator": "google/flan-t5-base",
+  "nli_model": "facebook/bart-large-mnli",
+  "num_samples": 5,
+  "temperature": 0.9,
+  "top_p": 0.95,
+  "max_new_tokens": 120,
+  "seed": 42,
+  "metrics": {
+    "val": {
+      "accuracy": 0.59,
+      "f1": 0.6580483736447039,
+      "auroc": 0.5901860000000001
+    },
+    "test_qa": {
+      "accuracy": 0.565,
+      "f1": 0.6375,
+      "auroc": 0.5644710000000001
+    },
+    "test_dialogue": {
+      "accuracy": 0.587,
+      "f1": 0.5974658869395711,
+      "auroc": 0.620453
+    },
+    "test_summarization": {
+      "accuracy": 0.5845,
+      "f1": 0.5596184419713831,
+      "auroc": 0.620784
+    }
+  }
+}
